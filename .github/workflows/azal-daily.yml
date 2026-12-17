@@ -1,0 +1,47 @@
+name: AZAL daily ticket card
+
+on:
+  schedule:
+    - cron: '20 6 * * *'   # 09:20 MSK -> posts ~09:30 MSK
+    - cron: '20 15 * * *'  # 18:20 MSK -> posts ~18:30 MSK
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: azal-daily
+  cancel-in-progress: false
+
+jobs:
+  post:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - name: Install fonts
+        run: sudo apt-get update && sudo apt-get install -y fonts-dejavu-core fonts-noto-core fonts-noto-color-emoji
+      - name: Install Python deps
+        run: pip install -r requirements.txt
+      - name: Install Chromium
+        run: python -m playwright install chromium --with-deps
+      - name: Scrape live AZAL prices
+        run: python azal_daily.py 8
+      - name: Render card and post to Telegram
+        env:
+          AZAL_TELEGRAM_BOT_TOKEN: ${{ secrets.AZAL_TELEGRAM_BOT_TOKEN }}
+        run: python post_telegram.py
+      - name: Upload card artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: card
+          path: |
+            latest_card.png
+            azal_daily_result.json
+          if-no-files-found: ignore
+          retention-days: 3
