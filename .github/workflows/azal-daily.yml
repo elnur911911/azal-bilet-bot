@@ -2,11 +2,7 @@ name: AZAL daily ticket card
 
 on:
   schedule:
-    - cron: '20 6 * * *'   # 09:20 MSK -> posts ~09:25-09:30 MSK
-    - cron: '20 9 * * *'   # 12:20 MSK -> posts ~12:25-12:30 MSK
-    - cron: '20 12 * * *'  # 15:20 MSK -> posts ~15:25-15:30 MSK
-    - cron: '20 15 * * *'  # 18:20 MSK -> posts ~18:25-18:30 MSK
-    - cron: '20 18 * * *'  # 21:20 MSK -> posts ~21:25-21:30 MSK
+    - cron: '20 * * * *'   # every hour at :20 UTC -> posts ~:25-:30 each hour (MSK is UTC+3, same minute)
   workflow_dispatch:
 
 permissions:
