@@ -321,8 +321,8 @@ def build_top_html(data):
     gyd_rows = data["directions"].get("GYD-MOW", [])
     cal_stats = data.get("calendar_stats") or {}
 
-    mow_min = fmt_rub(mow_rows[0]["best"][0]) if mow_rows else "—"
-    gyd_min = fmt_rub(gyd_rows[0]["best"][0]) if gyd_rows else "—"
+    mow_min = fmt_rub(min(r["best"][0] for r in mow_rows)) if mow_rows else "—"
+    gyd_min = fmt_rub(min(r["best"][0] for r in gyd_rows)) if gyd_rows else "—"
     mow_med = cal_stats.get("MOW-GYD", {}).get("median_price")
     gyd_med = cal_stats.get("GYD-MOW", {}).get("median_price")
 
@@ -519,7 +519,7 @@ def build_top_html(data):
     </div>
     <div class="footer">
       <span>Mənbə: Aviasales satıcı səhifələri, AZAL Telegram, Google News</span>
-      <span>90 günün bütün təqvim qiymətləri 2 və 3-cü şəkillərdədir →</span>
+      <span>19 dekabrdan 18 marta qədər hər günün bileti ilk iki şəkildə ardıcıllıqla göstərilib</span>
     </div>
   </div>
 </body>
@@ -773,6 +773,228 @@ def build_calendar_html(data, direction, title, header_grad, accent_color):
 </body>
 </html>"""
 
+
+def build_daily_list_html(data, direction, title, header_grad, accent_color):
+    """Every day from the start of the window to its end, in date order: 19, 20, 21, 22 ..."""
+    days = sorted(
+        (data.get("calendar_days") or {}).get(direction) or [],
+        key=lambda item: item["date"],
+    )
+    stats = (data.get("calendar_stats") or {}).get(direction) or {}
+    win = fmt_window_az(data["window"][0], data["window"][1])
+    gen = data.get("generated", "")
+    gen_str = gen.replace("T", ", ") + " MSK" if gen else ""
+
+    median_p = stats.get("median_price") or 0
+    min_p = stats.get("min_price") or 0
+    max_p = stats.get("max_price") or 0
+    cheap_thr = int(round(median_p * 0.85)) if median_p else min_p
+    high_thr = int(round(median_p * 1.25)) if median_p else max_p
+
+    # Link for each day goes to the Aviasales search for that day and Moscow airport.
+    def day_url(item):
+        d = dt.date.fromisoformat(item["date"])
+        ap = item.get("airport") or "VKO"
+        if direction == "MOW-GYD":
+            return f"https://www.aviasales.ru/search/{ap}{d:%d%m}GYD1"
+        return f"https://www.aviasales.ru/search/GYD{d:%d%m}{ap}1"
+
+    n_cols = 3
+    per_col = (len(days) + n_cols - 1) // n_cols if days else 0
+    columns = []
+    for c in range(n_cols):
+        chunk = days[c * per_col:(c + 1) * per_col]
+        rows = []
+        prev_month = None
+        for item in chunk:
+            d = dt.date.fromisoformat(item["date"])
+            label, wd = fmt_date_az(item["date"])
+            p = item["price"]
+            ap = item.get("airport", "")
+            cls = "day-row"
+            if p == min_p:
+                cls += " best"
+            elif p <= cheap_thr:
+                cls += " cheap"
+            elif p >= high_thr:
+                cls += " high"
+            month_html = ""
+            if d.month != prev_month:
+                month_html = f'<div class="month-sep">{MONTHS_AZ_FULL[d.month]} {d.year}</div>'
+                prev_month = d.month
+            rows.append(month_html + f"""
+            <a class="{cls}" href="{esc(day_url(item))}">
+              <span class="d-date">{esc(label)}</span>
+              <span class="d-wd">{esc(wd)}</span>
+              <span class="d-ap">{esc(ap)}</span>
+              <span class="d-price">{fmt_rub(p)}</span>
+            </a>""")
+        if rows:
+            columns.append(f"""
+            <div class="day-col">
+              <div class="col-head"><span>Tarix</span><span>Gün</span><span>Liman</span><span>Qiymət</span></div>
+              {"".join(rows)}
+            </div>""")
+
+    first_label = fmt_date_az(days[0]["date"])[0] if days else ""
+    last_label = fmt_date_az(days[-1]["date"])[0] if days else ""
+
+    return f"""<!DOCTYPE html>
+<html lang="az">
+<head>
+<meta charset="utf-8">
+<style>
+  * {{ box-sizing: border-box; margin: 0; padding: 0; }}
+  body {{
+    width: 920px;
+    background: #f1f5f9;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "DejaVu Sans", Roboto, Arial, sans-serif;
+    color: #0f172a;
+    padding: 18px;
+  }}
+  .card {{
+    background: #ffffff;
+    border-radius: 20px;
+    overflow: hidden;
+    box-shadow: 0 10px 30px rgba(15, 23, 42, 0.08);
+    border: 1px solid #e2e8f0;
+  }}
+  .header {{
+    background: {header_grad};
+    color: #ffffff;
+    padding: 18px 24px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+  }}
+  .header h1 {{ font-size: 24px; font-weight: 800; }}
+  .header .sub {{ margin-top: 5px; font-size: 14px; color: rgba(255,255,255,0.9); font-weight: 500; }}
+  .pill {{
+    background: rgba(255,255,255,0.16);
+    border: 1px solid rgba(255,255,255,0.28);
+    border-radius: 12px;
+    padding: 8px 12px;
+    text-align: right;
+    font-size: 12px;
+    line-height: 1.4;
+    white-space: nowrap;
+  }}
+  .pill b {{ font-size: 13.5px; display: block; }}
+  .notice {{
+    background: #eff6ff;
+    border-bottom: 1px solid #bfdbfe;
+    color: #1e3a8a;
+    padding: 10px 22px;
+    font-size: 13px;
+    line-height: 1.45;
+    font-weight: 600;
+  }}
+  .stats-bar {{
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+    padding: 11px 22px;
+    background: #f8fafc;
+    border-bottom: 1px solid #e2e8f0;
+    font-size: 13px;
+  }}
+  .stat-chips {{ display: flex; gap: 10px; flex-wrap: wrap; }}
+  .stat-chip {{ background: #fff; border: 1px solid #e2e8f0; padding: 4px 10px; border-radius: 8px; font-weight: 700; color: #334155; }}
+  .stat-chip b {{ color: {accent_color}; }}
+  .legend {{ display: flex; gap: 12px; align-items: center; font-size: 12px; color: #475569; font-weight: 600; }}
+  .lg-dot {{ width: 10px; height: 10px; border-radius: 3px; display: inline-block; margin-right: 4px; vertical-align: middle; }}
+  .cols {{
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 12px;
+    padding: 14px 16px 16px;
+    align-items: start;
+  }}
+  .day-col {{ border: 1px solid #e2e8f0; border-radius: 12px; overflow: hidden; }}
+  .col-head {{
+    display: grid;
+    grid-template-columns: 1.25fr 0.75fr 0.7fr 1.2fr;
+    gap: 4px;
+    padding: 7px 9px;
+    background: #f1f5f9;
+    font-size: 12px;
+    font-weight: 800;
+    color: #475569;
+  }}
+  .col-head span:last-child {{ text-align: right; }}
+  .month-sep {{
+    padding: 6px 9px 4px;
+    background: {accent_color};
+    color: #fff;
+    font-size: 13px;
+    font-weight: 800;
+  }}
+  .day-row {{
+    display: grid;
+    grid-template-columns: 1.25fr 0.75fr 0.7fr 1.2fr;
+    gap: 4px;
+    align-items: center;
+    padding: 6px 9px;
+    border-top: 1px solid #eef2f7;
+    text-decoration: none;
+    color: #0f172a;
+    font-size: 14px;
+    background: #fff;
+  }}
+  .d-date {{ font-weight: 800; white-space: nowrap; }}
+  .d-wd {{ color: #64748b; font-size: 12.5px; }}
+  .d-ap {{ color: #334155; font-size: 12.5px; font-weight: 700; }}
+  .d-price {{ text-align: right; font-weight: 800; white-space: nowrap; }}
+  .day-row.cheap {{ background: #f0fdf4; }}
+  .day-row.cheap .d-price {{ color: #15803d; }}
+  .day-row.best {{ background: #dcfce7; box-shadow: inset 0 0 0 2px #16a34a; }}
+  .day-row.best .d-price {{ color: #166534; }}
+  .day-row.high .d-price {{ color: #c2410c; }}
+  .footer {{
+    display: flex;
+    justify-content: space-between;
+    padding: 10px 22px 14px;
+    font-size: 12px;
+    color: #64748b;
+  }}
+</style>
+</head>
+<body>
+  <div class="card">
+    <div class="header">
+      <div>
+        <h1>{esc(title)} · Günlük biletlər</h1>
+        <div class="sub">{esc(first_label)} – {esc(last_label)} · {len(days)} gün, ardıcıl: 19, 20, 21, 22... · Bütün aviaşirkətlər · Moskva: yalnız Vnukovo (VKO) / Domodedovo (DME)</div>
+      </div>
+      <div class="pill"><b>Yenilənmə</b>{esc(gen_str)}</div>
+    </div>
+    <div class="notice">Günlər {esc(win)} aralığında tarix sırası ilə düzülüb: hər sütunu yuxarıdan aşağı oxuyun, sonra sağdakı sütuna keçin. Qiymətlər Aviasales təqvimindəki ən ucuz qiymətlərdir (1 sərnişin, baqajsız minimum).</div>
+    <div class="stats-bar">
+      <div class="stat-chips">
+        <span class="stat-chip">Ən ucuz: <b>{fmt_rub(min_p)}</b></span>
+        <span class="stat-chip">Median: <b>{fmt_rub(median_p)}</b></span>
+        <span class="stat-chip">Ən baha: <b>{fmt_rub(max_p)}</b></span>
+      </div>
+      <div class="legend">
+        <span><span class="lg-dot" style="background:#16a34a"></span>Ən ucuz</span>
+        <span><span class="lg-dot" style="background:#86efac"></span>≥15% ucuz</span>
+        <span><span class="lg-dot" style="background:#fdba74"></span>Bahalı</span>
+      </div>
+    </div>
+    <div class="cols">
+      {"".join(columns)}
+    </div>
+    <div class="footer">
+      <span>Mənbə: Aviasales təqvim məlumatı</span>
+      <span>Dövr: {esc(win)}</span>
+    </div>
+  </div>
+</body>
+</html>"""
+
 def render_all(in_json, out_prefix=None):
     data = json.load(open(in_json, encoding="utf-8"))
     if out_prefix:
@@ -786,8 +1008,8 @@ def render_all(in_json, out_prefix=None):
 
     jobs = [
         (build_top_html(data), str(BASE_DIR / "card.html"), p1),
-        (build_calendar_html(data, "MOW-GYD", "Moskva → Bakı", "linear-gradient(135deg, #0369a1 0%, #0284c7 100%)", "#0284c7"), str(BASE_DIR / "cal_mow_gyd.html"), p2),
-        (build_calendar_html(data, "GYD-MOW", "Bakı → Moskva", "linear-gradient(135deg, #047857 0%, #059669 100%)", "#059669"), str(BASE_DIR / "cal_gyd_mow.html"), p3),
+        (build_daily_list_html(data, "MOW-GYD", "Moskva → Bakı", "linear-gradient(135deg, #0369a1 0%, #0284c7 100%)", "#0284c7"), str(BASE_DIR / "cal_mow_gyd.html"), p2),
+        (build_daily_list_html(data, "GYD-MOW", "Bakı → Moskva", "linear-gradient(135deg, #047857 0%, #059669 100%)", "#059669"), str(BASE_DIR / "cal_gyd_mow.html"), p3),
     ]
 
     with sync_playwright() as p:

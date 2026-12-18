@@ -7,9 +7,9 @@ CHAT_ID = "-5040479147"
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 JSON_PATH = os.path.join(BASE_DIR, "azal_daily_result.json")
 CARD_PATHS = [
-    os.path.join(BASE_DIR, "card_1_top.png"),
-    os.path.join(BASE_DIR, "card_2_cal_mow_gyd.png"),
-    os.path.join(BASE_DIR, "card_3_cal_gyd_mow.png"),
+    os.path.join(BASE_DIR, "card_2_cal_mow_gyd.png"),  # daily list, Moskva -> Bakı, 19 Dek ... 18 Mar
+    os.path.join(BASE_DIR, "card_3_cal_gyd_mow.png"),  # daily list, Bakı -> Moskva
+    os.path.join(BASE_DIR, "card_1_top.png"),          # seller comparison and campaigns
 ]
 MAX_CAPTION_CHARS = 1024
 
@@ -52,7 +52,7 @@ def build_caption(data):
     tg_url = campaigns.get("azal_telegram_url") or "https://t.me/s/azerbaijanairlines"
 
     extra_lines = [
-        "📅 <i>2 və 3-cü şəkillərdə 90 günün bütün təqvim qiymətləri var.</i>"
+        "📅 <i>1 və 2-ci şəkillərdə 19 dekabrdan 18 marta qədər hər günün bileti ardıcıllıqla göstərilib.</i>"
     ]
     if active_sales:
         s0 = active_sales[0]
