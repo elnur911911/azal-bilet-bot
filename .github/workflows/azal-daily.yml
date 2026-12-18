@@ -2,7 +2,8 @@ name: AZAL daily ticket card
 
 on:
   schedule:
-    - cron: '20 * * * *'   # backup hourly trigger; GitHub can delay or drop schedule events
+    - cron: '20 6 * * *'    # 09:20 MSK, post around 09:30 MSK
+    - cron: '20 15 * * *'   # 18:20 MSK, post around 18:30 MSK
   workflow_dispatch:
 
 permissions:
@@ -114,9 +115,78 @@ jobs:
       - name: Scrape live flight prices (all airlines) and 90-day calendar
         if: steps.guard.outputs.skip != 'true'
         run: python azal_daily.py 10 10
+      - name: Skip posting if dates and prices match the last post
+        id: unchanged
+        if: steps.guard.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import io, json, os, urllib.request, zipfile
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          headers = {
+              "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
+              "Accept": "application/vnd.github+json",
+          }
+
+          class DropAuthOnRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, req, fp, code, msg, hdrs, newurl):
+                  new_req = super().redirect_request(req, fp, code, msg, hdrs, newurl)
+                  if new_req is not None and urllib.request.urlparse(newurl).netloc != urllib.request.urlparse(req.full_url).netloc:
+                      new_req.remove_header("Authorization")
+                  return new_req
+
+          opener = urllib.request.build_opener(DropAuthOnRedirect)
+
+          def get(url):
+              req = urllib.request.Request(url, headers=headers)
+              with opener.open(req, timeout=60) as r:
+                  return r.read()
+
+          def content(data):
+              # Ignore the generation time. Compare the dates, prices, flights and campaigns.
+              return {k: v for k, v in data.items() if k != "generated"}
+
+          unchanged = False
+          try:
+              listing = json.loads(get(f"https://api.github.com/repos/{repo}/actions/artifacts?per_page=50"))
+              cards = [
+                  a for a in listing.get("artifacts", [])
+                  if a.get("name") == "cards" and not a.get("expired")
+                  and (a.get("workflow_run") or {}).get("id") != int(os.environ["GITHUB_RUN_ID"])
+              ]
+              posted_runs = {
+                  (a.get("workflow_run") or {}).get("id")
+                  for a in listing.get("artifacts", [])
+                  if a.get("name") == "telegram-posted" and not a.get("expired")
+              }
+              # Prefer the newest cards artifact from a run that delivered to Telegram.
+              delivered = [a for a in cards if (a.get("workflow_run") or {}).get("id") in posted_runs]
+              pool = delivered or cards
+              if pool:
+                  latest = max(pool, key=lambda a: a["created_at"])
+                  blob = get(latest["archive_download_url"])
+                  with zipfile.ZipFile(io.BytesIO(blob)) as z:
+                      previous = json.loads(z.read("azal_daily_result.json"))
+                  current = json.load(open("azal_daily_result.json", encoding="utf-8"))
+                  unchanged = content(previous) == content(current)
+                  print(f"Compared with cards from run {(latest.get('workflow_run') or {}).get('id')} at {latest['created_at']}: unchanged={unchanged}")
+              else:
+                  print("No earlier cards artifact found; posting.")
+          except Exception as e:
+              print("Could not compare with the previous post, continuing with the post:", e)
+              unchanged = False
+
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              f.write(f"unchanged={'true' if unchanged else 'false'}\n")
+          if unchanged:
+              print("Dates and prices are the same as the last post, so nothing is sent to the group.")
+          PY
+
       - name: Render 3 cards and post album to Telegram
         id: send
-        if: steps.guard.outputs.skip != 'true'
+        if: steps.guard.outputs.skip != 'true' && steps.unchanged.outputs.unchanged != 'true'
         env:
           AZAL_TELEGRAM_BOT_TOKEN: ${{ secrets.AZAL_TELEGRAM_BOT_TOKEN }}
         run: python post_telegram.py
@@ -133,7 +203,7 @@ jobs:
           path: delivery/posted_at.txt
           retention-days: 2
       - name: Upload card artifacts
-        if: always() && steps.guard.outputs.skip != 'true'
+        if: always() && steps.send.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           name: cards
@@ -145,84 +215,3 @@ jobs:
             azal_daily_result.json
           if-no-files-found: ignore
           retention-days: 3
-
-      - name: Wait until one hour after this run started
-        if: always()
-        env:
-          GH_TOKEN: ${{ github.token }}
-          LATEST_DELIVERY: ${{ steps.guard.outputs.latest }}
-          SKIPPED: ${{ steps.guard.outputs.skip }}
-        run: |
-          python3 - <<'PY'
-          import os, time
-          from datetime import datetime, timezone, timedelta
-          # Job start is approximated by the run creation time passed through the API.
-          import urllib.request, json
-          repo = os.environ["GITHUB_REPOSITORY"]
-          run_id = os.environ["GITHUB_RUN_ID"]
-          req = urllib.request.Request(
-              f"https://api.github.com/repos/{repo}/actions/runs/{run_id}",
-              headers={"Authorization": f"Bearer {os.environ['GH_TOKEN']}", "Accept": "application/vnd.github+json"},
-          )
-          with urllib.request.urlopen(req, timeout=30) as r:
-              run = json.load(r)
-          started = datetime.fromisoformat(run["run_started_at"].replace("Z", "+00:00"))
-          target = started + timedelta(minutes=60)
-          latest = os.environ.get("LATEST_DELIVERY", "")
-          if os.environ.get("SKIPPED") == "true" and latest:
-              # This run did not post because a recent post already exists.
-              # Start the next run one hour after that post.
-              target = datetime.fromisoformat(latest) + timedelta(minutes=60)
-          wait = (target - datetime.now(timezone.utc)).total_seconds()
-          print(f"Run started {started.isoformat()}; next run target {target.isoformat()}; waiting {max(wait, 0):.0f}s")
-          if wait > 0:
-              time.sleep(wait)
-          PY
-
-      - name: Start the next hourly run
-        if: always()
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          python3 - <<'PY'
-          import json, os, urllib.request, time
-          repo = os.environ["GITHUB_REPOSITORY"]
-          run_id = int(os.environ["GITHUB_RUN_ID"])
-          headers = {
-              "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
-              "Accept": "application/vnd.github+json",
-              "Content-Type": "application/json",
-          }
-
-          def api(url, data=None, method=None):
-              req = urllib.request.Request(url, data=data, headers=headers, method=method)
-              with urllib.request.urlopen(req, timeout=30) as r:
-                  body = r.read()
-                  return r.status, json.loads(body) if body else {}
-
-          status, runs = api(f"https://api.github.com/repos/{repo}/actions/workflows/azal-daily.yml/runs?per_page=30")
-          others = [
-              (r["id"], r["status"], r["event"])
-              for r in runs.get("workflow_runs", [])
-              if r["id"] != run_id and r["status"] in ("queued", "in_progress", "waiting", "pending", "requested")
-          ]
-          if others:
-              print("Another run is already queued or running, so no extra run is started:", others)
-              raise SystemExit(0)
-
-          body = json.dumps({"ref": "main"}).encode()
-          for attempt in range(1, 4):
-              try:
-                  code, _ = api(
-                      f"https://api.github.com/repos/{repo}/actions/workflows/azal-daily.yml/dispatches",
-                      data=body,
-                      method="POST",
-                  )
-                  print("Next hourly run requested, HTTP", code)
-                  break
-              except Exception as e:
-                  print(f"Dispatch attempt {attempt} failed: {e}")
-                  if attempt == 3:
-                      raise
-                  time.sleep(20)
-          PY
