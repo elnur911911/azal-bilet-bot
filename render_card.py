@@ -76,7 +76,7 @@ def render_airline_pill(carrier, airline):
     return f'<span class="airline-pill" style="color:{fg}; background:{bg};">{esc(airline)}</span>'
 
 def render_section(title, badge_text, rows, accent_color):
-    rows = rows[:6]
+    rows = rows[:10]
     if not rows:
         return f"""
         <div class="section">
@@ -332,8 +332,8 @@ def build_top_html(data):
     airlines = data.get("airlines_found") or []
     airlines_str = ", ".join(a["name"] for a in airlines) if airlines else "Bütün aviaşirkətlər"
 
-    sec1 = render_section("Moskva → Bakı (satıcı səhifələrində yoxlanılmış)", mow_badge, mow_rows, "#0ea5e9")
-    sec2 = render_section("Bakı → Moskva (satıcı səhifələrində yoxlanılmış)", gyd_badge, gyd_rows, "#10b981")
+    sec1 = render_section("Moskva → Bakı · 10 ardıcıl gün (satıcı səhifələrində yoxlanılmış)", mow_badge, mow_rows, "#0ea5e9")
+    sec2 = render_section("Bakı → Moskva · 10 ardıcıl gün (satıcı səhifələrində yoxlanılmış)", gyd_badge, gyd_rows, "#10b981")
     sec3 = render_campaigns_section(data)
 
     return f"""<!DOCTYPE html>

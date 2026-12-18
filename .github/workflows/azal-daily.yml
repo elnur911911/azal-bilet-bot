@@ -113,7 +113,7 @@ jobs:
           fi
       - name: Scrape live flight prices (all airlines) and 90-day calendar
         if: steps.guard.outputs.skip != 'true'
-        run: python azal_daily.py 6 6
+        run: python azal_daily.py 10 10
       - name: Render 3 cards and post album to Telegram
         id: send
         if: steps.guard.outputs.skip != 'true'

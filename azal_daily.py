@@ -110,19 +110,9 @@ def calendar_direction(direction, start, end, n):
         {"date": dt_s, "price": best[dt_s][0], "airport": best[dt_s][1]}
         for dt_s in sorted(best.keys())
     ]
-    # Pick candidates from every month in the window, starting with the current month,
-    # so the detailed list is not limited to whichever single month is cheapest overall.
-    by_month = {}
-    for dt_s in best:
-        by_month.setdefault(dt_s[:7], []).append((dt_s, best[dt_s][0]))
-    months = sorted(by_month)
-    top_cands = []
-    if months:
-        per_month = max(2, -(-n // len(months)))  # at least 2 per month, so a failed date has a backup
-        for m in months:
-            ranked = sorted(by_month[m], key=lambda kv: (kv[1], kv[0]))
-            top_cands.extend(ranked[:per_month])
-    top_cands.sort(key=lambda kv: kv[0])
+    # Check the first 10 consecutive days of the window on seller pages,
+    # starting from tomorrow: 19, 20, 21, 22 ... December.
+    top_cands = [(dt_s, best[dt_s][0]) for dt_s in sorted(best)][:10]
     return top_cands, stats, calendar_days
 
 def search_url(direction, date, mow_ap="VKO"):
@@ -270,6 +260,10 @@ def parse(caps):
                 if a not in m or p < m[a][0]:
                     m[a] = (p, bag_kg, hb_kg, ref)
             ranked = sorted([(v[0], a, v[1], v[2], v[3]) for a, v in m.items()])
+            # Ignore an isolated seller price that is less than half of the next
+            # seller's price for the same flight, because it is far out of line.
+            while len(ranked) >= 2 and ranked[0][0] < 0.5 * ranked[1][0]:
+                ranked.pop(0)
             offers = [[p, a] for p, a, _, _, _ in ranked]
             info = None
             if ranked:
@@ -362,11 +356,13 @@ def main():
                 row["flights"].append(f)
 
     def price_of(f):
+        # Prices without checked baggage come first, cheapest first.
+        # A cheaper fare that only includes baggage must not hide the day.
         if f["nobag"]:
-            return f["nobag"][0][0]
+            return (0, f["nobag"][0][0])
         if f["bag"]:
-            return f["bag"][0][0]
-        return 10**9
+            return (1, f["bag"][0][0])
+        return (2, 10**9)
 
     for (direction, date), row in merged.items():
         row["flights"].sort(key=price_of)
@@ -394,29 +390,8 @@ def main():
         })
 
     for d in result["directions"]:
-        rows = result["directions"][d]
-        by_month = {}
-        for r in rows:
-            by_month.setdefault(r["date"][:7], []).append(r)
-        chosen = []
-        # First take the cheapest verified date of each month, beginning with the current month.
-        for m in sorted(by_month):
-            chosen.append(min(by_month[m], key=lambda r: (r["best"][0], r["date"])))
-        chosen_dates = {r["date"] for r in chosen}
-        rest = sorted(
-            [r for r in rows if r["date"] not in chosen_dates],
-            key=lambda r: (r["best"][0], r["date"]),
-        )
-        # Fill the remaining places with the next cheapest dates, spread across months.
-        while len(chosen) < top and rest:
-            counts = {}
-            for r in chosen:
-                counts[r["date"][:7]] = counts.get(r["date"][:7], 0) + 1
-            rest.sort(key=lambda r: (counts.get(r["date"][:7], 0), r["best"][0], r["date"]))
-            chosen.append(rest.pop(0))
-        chosen = chosen[:top]
-        chosen.sort(key=lambda r: r["date"])
-        result["directions"][d] = chosen
+        rows = sorted(result["directions"][d], key=lambda r: r["date"])
+        result["directions"][d] = rows[:10]
 
     result["airlines_found"] = sorted(
         [{"code": k, "name": v} for k, v in airlines_seen.items()],
