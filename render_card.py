@@ -107,6 +107,18 @@ def render_section(title, badge_text, rows, accent_color):
         d_label, wd = fmt_date_az(r["date"])
         dep_t = f["dep"][11:16]
         arr_t = f["arr"][11:16]
+        # Overnight arrival: mark how many days later the flight lands, so the
+        # arrival time is never mistaken for a different departure date.
+        arr_day_html = ""
+        try:
+            dep_d = dt.date.fromisoformat(f["dep"][:10])
+            arr_d = dt.date.fromisoformat(f["arr"][:10])
+            day_diff = (arr_d - dep_d).days
+            if day_diff > 0:
+                arr_lbl, _ = fmt_date_az(arr_d.isoformat())
+                arr_day_html = f'<span class="arr-day" title="Eniş: {esc(arr_lbl)}">+{day_diff}</span>'
+        except (ValueError, KeyError, TypeError):
+            pass
         fl_code = f["flight"]
         carrier = f.get("carrier", fl_code[:2])
         airline = f.get("airline") or carrier
@@ -164,7 +176,7 @@ def render_section(title, badge_text, rows, accent_color):
           </td>
           <td class="col-flight">
             <div class="fl-top">{render_airline_pill(carrier, airline)} <span class="fl-num">{esc(fl_code)}</span></div>
-            <div class="fl-route">{esc(f['from'])} → {esc(f['to'])} · {dep_t}–{arr_t}</div>
+            <div class="fl-route">{esc(f['from'])} → {esc(f['to'])} · <span class="fl-times">{dep_t}–{arr_t}{arr_day_html}</span></div>
             <div class="fl-stop">{stop_badge}</div>
           </td>
           <td class="col-best">
@@ -420,7 +432,10 @@ def build_top_html(data):
     border-radius: 6px;
   }}
   .fl-num {{ font-size: 11.5px; font-weight: 700; color: #64748b; }}
+  .col-flight {{ min-width: 215px; }}
   .fl-route {{ font-size: 12.5px; font-weight: 700; color: #1e293b; margin-top: 4px; }}
+  .fl-times {{ white-space: nowrap; }}
+  .arr-day {{ font-size: 10px; font-weight: 800; color: #b45309; vertical-align: super; margin-left: 1px; }}
   .fl-stop {{ margin-top: 3px; }}
   .stop-tag {{
     display: inline-block;
