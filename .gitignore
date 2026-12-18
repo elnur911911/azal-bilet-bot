@@ -5,3 +5,5 @@ __pycache__/
 *.html
 azal_daily_result.json
 *.pid
+card_*.png
+cal_*.html

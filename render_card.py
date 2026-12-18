@@ -1,99 +1,151 @@
-import html, json, sys, os
-from datetime import datetime
+#!/usr/bin/env python3
+"""Render 3 phone-readable PNG cards for Telegram album:
+  1) card_1_top.png (+ latest_card.png): Top live-verified cheapest flights across ALL airlines + agency comparison + campaigns/discounts
+  2) card_2_cal_mow_gyd.png: Full 90-day calendar of Aviasales prices for Moskva -> Baki
+  3) card_3_cal_gyd_mow.png: Full 90-day calendar of Aviasales prices for Baki -> Moskva
+"""
+import calendar as pycal
+import datetime as dt
+import html
+import json
+import os
+import shutil
+import sys
 from pathlib import Path
 from playwright.sync_api import sync_playwright
+
 BASE_DIR = Path(__file__).resolve().parent
 
 def chrome_kwargs():
-    for c in ('/usr/bin/google-chrome','/usr/bin/google-chrome-stable','/usr/bin/chromium','/usr/bin/chromium-browser'):
-        if os.path.exists(c): return {'executable_path': c}
+    for c in ('/usr/bin/google-chrome', '/usr/bin/google-chrome-stable', '/usr/bin/chromium', '/usr/bin/chromium-browser'):
+        if os.path.exists(c):
+            return {'executable_path': c}
     return {}
 
-MONTHS_AZ = {
+MONTHS_AZ_SHORT = {
     1: "Yan", 2: "Fev", 3: "Mar", 4: "Apr", 5: "May", 6: "İyn",
-    7: "İyl", 8: "Avq", 9: "Sen", 10: "Okt", 11: "Noy", 12: "Dek"
+    7: "İyl", 8: "Avq", 9: "Sen", 10: "Okt", 11: "Noy", 12: "Dek",
+}
+MONTHS_AZ_FULL = {
+    1: "Yanvar", 2: "Fevral", 3: "Mart", 4: "Aprel", 5: "May", 6: "İyun",
+    7: "İyul", 8: "Avqust", 9: "Sentyabr", 10: "Oktyabr", 11: "Noyabr", 12: "Dekabr",
 }
 WEEKDAYS_AZ = {
-    0: "B.e", 1: "Ç.a", 2: "Çər", 3: "C.a", 4: "Cüm", 5: "Şən", 6: "Baz"
+    0: "B.e", 1: "Ç.a", 2: "Çər", 3: "C.a", 4: "Cüm", 5: "Şən", 6: "Baz",
+}
+AIRLINE_COLORS = {
+    "J2": ("#003b73", "#e0f2fe"),
+    "UT": ("#1d4ed8", "#dbeafe"),
+    "U6": ("#b91c1c", "#fee2e2"),
+    "SU": ("#0f3d91", "#e0e7ff"),
+    "DP": ("#0369a1", "#e0f2fe"),
+    "S7": ("#3f6212", "#ecfccb"),
+    "A4": ("#0f766e", "#ccfbf1"),
+    "VF": ("#9a3412", "#ffedd5"),
+    "PC": ("#a16207", "#fef9c3"),
+    "HY": ("#15803d", "#dcfce7"),
 }
 
 def fmt_rub(val):
-    return f"{int(val):,}".replace(",", " ") + " ₽"
+    return f"{int(round(val)):,}".replace(",", " ") + " ₽"
+
+def fmt_rub_compact(val):
+    return f"{int(round(val)):,}".replace(",", " ")
 
 def fmt_date_az(iso_date):
-    dt = datetime.strptime(iso_date, "%Y-%m-%d")
-    return f"{dt.day} {MONTHS_AZ[dt.month]}", WEEKDAYS_AZ[dt.weekday()]
+    d = dt.date.fromisoformat(iso_date)
+    return f"{d.day} {MONTHS_AZ_SHORT[d.month]}", WEEKDAYS_AZ[d.weekday()]
 
 def fmt_window_az(start_iso, end_iso):
-    d1 = datetime.strptime(start_iso, "%Y-%m-%d")
-    d2 = datetime.strptime(end_iso, "%Y-%m-%d")
-    return f"{d1.day} {MONTHS_AZ[d1.month]} – {d2.day} {MONTHS_AZ[d2.month]} {d2.year}"
+    d1 = dt.date.fromisoformat(start_iso)
+    d2 = dt.date.fromisoformat(end_iso)
+    return f"{d1.day} {MONTHS_AZ_SHORT[d1.month]} {d1.year} – {d2.day} {MONTHS_AZ_SHORT[d2.month]} {d2.year}"
 
-def esc(val):
-    return html.escape(str(val or ""))
+def esc(s):
+    return html.escape(str(s)) if s is not None else ""
 
 def fmt_refund(val):
-    if val is False:
-        return '<span class="tariff-tag tag-noref">Qaytarılmır</span>'
     if val is True:
-        return '<span class="tariff-tag tag-ref">Qaytarılır</span>'
+        return '<span class="tariff-tag ref-yes">Qaytarılır</span>'
+    if val is False:
+        return '<span class="tariff-tag ref-no">Qaytarılmır</span>'
     return ""
 
+def render_airline_pill(carrier, airline):
+    fg, bg = AIRLINE_COLORS.get(carrier, ("#334155", "#f1f5f9"))
+    return f'<span class="airline-pill" style="color:{fg}; background:{bg};">{esc(airline)}</span>'
+
 def render_section(title, badge_text, rows, accent_color):
+    rows = rows[:6]
     if not rows:
-        return f'<div class="section"><div class="sec-head"><h2>{esc(title)}</h2></div><p class="empty">Uyğun AZAL reysi tapılmadı.</p></div>'
-    all_prices = []
-    for r in rows:
-        f = r["flights"][0]
-        if f.get("nobag"):
-            all_prices.append(f["nobag"][0][0])
-            for p, a in f["nobag"]:
-                if a == "AZAL":
-                    all_prices.append(p)
-    min_p = min(all_prices) if all_prices else 10000
-    max_p = max(all_prices) if all_prices else 20000
-    span = max(max_p - min_p, 1500)
+        return f"""
+        <div class="section">
+          <div class="sec-head">
+            <div class="sec-title-wrap">
+              <span class="sec-dot" style="background:{accent_color};"></span>
+              <h2>{esc(title)}</h2>
+            </div>
+            <span class="sec-badge">{esc(badge_text)}</span>
+          </div>
+          <div class="empty">Uyğun reys tapılmadı.</div>
+        </div>
+        """
+
+    prices = [r["flights"][0]["nobag"][0][0] for r in rows]
+    min_p, max_p = min(prices), max(prices)
+    span = max(max_p - min_p, 1)
 
     trs = []
-    for idx, r in enumerate(rows[:5]):
+    for idx, r in enumerate(rows):
         f = r["flights"][0]
-        d_label, wd = fmt_date_az(r["date"])
-        dep_t = f["dep"][11:16]
-        arr_t = f["arr"][11:16]
-        fl_code = f["flight"].replace("J2", "J2 ")
-        nobag = f.get("nobag", [])
-        bag = f.get("bag", [])
+        best_p, best_seller = f["nobag"][0]
+        others = f["nobag"][1:4]
+        bag = f["bag"][0] if f.get("bag") else None
         nobag_info = f.get("nobag_info") or {}
         bag_info = f.get("bag_info") or {}
 
-        best_p, best_seller = nobag[0] if nobag else (0, "—")
-        azal_p = next((p for p, a in nobag if a == "AZAL"), None)
-        others = [(p, a) for p, a in nobag[1:3]]
-        others_html = "<br>".join(f'<span class="other-seller">{esc(a)}: <b>{fmt_rub(p)}</b></span>' for p, a in others) or "—"
+        d_label, wd = fmt_date_az(r["date"])
+        dep_t = f["dep"][11:16]
+        arr_t = f["arr"][11:16]
+        fl_code = f["flight"]
+        carrier = f.get("carrier", fl_code[:2])
+        airline = f.get("airline") or carrier
+        stops = f.get("stops", 0)
+        stop_badge = (
+            '<span class="stop-tag direct">Birbaşa</span>'
+            if stops == 0
+            else f'<span class="stop-tag conn">{stops} aktarma' + (f' ({esc(f.get("via"))})' if f.get("via") else '') + '</span>'
+        )
 
-        if bag:
-            bag_p, bag_seller = bag[0]
-            bag_meta_parts = []
-            if bag_info.get("bag_kg"):
-                bag_meta_parts.append(f'{bag_info["bag_kg"]} kq')
-            if bag_info.get("refundable") is False:
-                bag_meta_parts.append("Qaytarılmır")
-            elif bag_info.get("refundable") is True:
-                bag_meta_parts.append("Qaytarılır")
-            bag_meta_html = f'<div class="bag-meta">{" · ".join(bag_meta_parts)}</div>' if bag_meta_parts else ""
-            bag_html = f'<div class="bag-price">{fmt_rub(bag_p)}</div><div class="bag-seller">{esc(bag_seller)}</div>{bag_meta_html}'
-        else:
-            bag_html = "—"
+        pct = 30 if span == 1 else int(30 + (best_p - min_p) / span * 68)
+        diff = best_p - min_p
 
-        pct = 45 + int(50 * (best_p - min_p) / span) if max_p > min_p else 55
         badges = []
+        if idx == 0:
+            badges.append('<span class="best-tag">ƏN UCUZ</span>')
+        else:
+            badges.append(f'<span class="diff-tag">+{fmt_rub(diff)}</span>')
         if r.get("is_discount_moment"):
             p_below = r.get("pct_below_median")
-            p_txt = f" (-{int(round(p_below))}%)" if p_below is not None else ""
-            badges.append(f'<span class="deal-badge">Endirim anı{p_txt}</span>')
-        if azal_p and azal_p > best_p:
-            diff = azal_p - best_p
-            badges.append(f'<span class="save-badge">AZAL-dan -{fmt_rub(diff)}</span>')
+            dm_txt = f"Endirim anı -{int(round(p_below))}%" if p_below is not None else "Endirim anı"
+            badges.append(f'<span class="deal-tag">{esc(dm_txt)}</span>')
+
+        others_html = ""
+        for op, oa in others:
+            others_html += f'<div class="other-row"><span class="o-name">{esc(oa)}</span><span class="o-price">{fmt_rub(op)}</span></div>'
+        if not others_html:
+            others_html = '<div class="muted">—</div>'
+
+        if bag:
+            bag_kg_txt = f' · {bag_info["bag_kg"]} kq' if bag_info.get("bag_kg") else ""
+            bag_ref_html = fmt_refund(bag_info.get("refundable"))
+            bag_html = (
+                f'<div class="bag-price">{fmt_rub(bag[0])}</div>'
+                f'<div class="bag-seller">{esc(bag[1])}{bag_kg_txt}</div>'
+                + (f'<div class="tariff-row">{bag_ref_html}</div>' if bag_ref_html else '')
+            )
+        else:
+            bag_html = '<div class="muted">—</div>'
 
         tariff_parts = []
         if nobag_info.get("handbag_kg"):
@@ -111,8 +163,9 @@ def render_section(title, badge_text, rows, accent_color):
             <div class="date-wd">{wd}</div>
           </td>
           <td class="col-flight">
-            <div class="fl-route">{esc(f['from'])} → {esc(f['to'])} <span class="fl-num">{esc(fl_code)}</span></div>
-            <div class="fl-time">{dep_t} – {arr_t}</div>
+            <div class="fl-top">{render_airline_pill(carrier, airline)} <span class="fl-num">{esc(fl_code)}</span></div>
+            <div class="fl-route">{esc(f['from'])} → {esc(f['to'])} · {dep_t}–{arr_t}</div>
+            <div class="fl-stop">{stop_badge}</div>
           </td>
           <td class="col-best">
             <div class="best-top">
@@ -143,7 +196,7 @@ def render_section(title, badge_text, rows, accent_color):
         <thead>
           <tr>
             <th>Tarix</th>
-            <th>Reys və Saat</th>
+            <th>Aviaşirkət və Reys</th>
             <th>Ən ucuz (baqajsız)</th>
             <th>Digər satıcılar</th>
             <th>Baqajla</th>
@@ -161,7 +214,6 @@ def render_campaigns_section(data):
     active_sales = campaigns.get("active_sales") or []
     cond_offers = campaigns.get("conditional_offers") or []
 
-    # 1. Active general AZAL sales
     if active_sales:
         sale_items = []
         for s in active_sales[:3]:
@@ -178,35 +230,32 @@ def render_campaigns_section(data):
             sale_items.append(f'<div class="sale-item"><div class="sale-title">{esc(s.get("title"))}</div>{meta_html}</div>')
         sales_html = "".join(sale_items)
     else:
-        sales_html = '<div class="no-sale">Hazırda ümumi AZAL bilet aksiyası yoxdur.</div>'
+        sales_html = '<div class="no-sale">Hazırda ümumi AZAL bilet aksiyası yoxdur (AZAL aksiyaları yalnız AZAL reyslərinə aiddir).</div>'
 
-    # 2. Automatic "Endirim anı" dates (>=15% below 90-day calendar median)
     deals = []
     for key, dir_label in [("MOW-GYD", "Moskva → Bakı"), ("GYD-MOW", "Bakı → Moskva")]:
-        for r in data.get("directions", {}).get(key, [])[:5]:
+        for r in data.get("directions", {}).get(key, [])[:6]:
             if r.get("is_discount_moment"):
                 d_label, _ = fmt_date_az(r["date"])
+                f = r["flights"][0]
                 p_below = r.get("pct_below_median")
-                p_txt = f"90 günlük mediandan -{int(round(p_below))}%" if p_below is not None else "mediandan ≥15% ucuz"
+                p_txt = f"-{int(round(p_below))}%" if p_below is not None else "≥15% ucuz"
                 deals.append(
-                    f'<span class="deal-pill"><b>{dir_label} · {d_label}</b> — {fmt_rub(r["best"][0])} ({p_txt})</span>'
+                    f'<span class="deal-pill"><b>{dir_label} · {d_label}</b> ({esc(f.get("airline",""))}) — {fmt_rub(r["best"][0])} ({p_txt})</span>'
                 )
 
     if deals:
         deals_html = (
-            '<div class="deals-wrap">' + "".join(deals) + '</div>'
-            '<div class="sub-note">Qeyd: «Endirim anı» rəsmi AZAL kampaniyası deyil, həmin istiqamət üzrə 90 günlük təqvim qiymətlərinin medianından ən azı 15% ucuz tarixləri göstərir.</div>'
+            '<div class="deals-wrap">' + "".join(deals[:6]) + '</div>'
+            '<div class="sub-note">«Endirim anı» həmin istiqamətin 90 günlük təqvim medianından ən azı 15% ucuz yoxlanılmış tarixləri göstərir (bütün aviaşirkətlər).</div>'
         )
     else:
         cal_stats = data.get("calendar_stats") or {}
         m1 = cal_stats.get("MOW-GYD", {}).get("median_price")
         m2 = cal_stats.get("GYD-MOW", {}).get("median_price")
-        med_txt = ""
-        if m1 and m2:
-            med_txt = f" (90 günlük median: Moskva→Bakı {fmt_rub(m1)}, Bakı→Moskva {fmt_rub(m2)})."
+        med_txt = f" (90g median: M→B {fmt_rub(m1)}, B→M {fmt_rub(m2)})." if (m1 and m2) else "."
         deals_html = f'<div class="muted-line">90 günlük təqvim medianından 15%+ ucuz tarix hazırda yoxdur{med_txt}</div>'
 
-    # 3. Conditional bank / card offers
     if cond_offers:
         offer_cards = []
         for o in cond_offers:
@@ -235,23 +284,23 @@ def render_campaigns_section(data):
       </div>
       <div class="promo-box">
         <div class="promo-block">
-          <div class="promo-label">AZAL kampaniyaları və promokodlar</div>
+          <div class="promo-label">AZAL kampaniyaları və promokodlar (yalnız AZAL reysləri)</div>
           {sales_html}
         </div>
         <div class="promo-block">
-          <div class="promo-label">Endirim anları (90 günlük mediandan ≥15% ucuz)</div>
+          <div class="promo-label">Endirim anları (90 günlük mediandan ≥15% ucuz · bütün aviaşirkətlər)</div>
           {deals_html}
         </div>
         <div class="promo-block">
           <div class="promo-label">Şərtli kart və ödəniş təklifləri</div>
           {offers_html}
-          <div class="sub-note">Promokod və ya kart keşbekindən sonrakı yekun qiymət avtomatik hesablanmır; şərtlər və mənbə linkləri aşağıdakı mesajdadır.</div>
+          <div class="sub-note">Qeyd: AZAL bank təklifləri digər aviaşirkətlərə aid deyil. Promokod/keşbek sonrası yekun qiymət avtomatik hesablanmır.</div>
         </div>
       </div>
     </div>
     """
 
-def build_html(data):
+def build_top_html(data):
     win = fmt_window_az(data["window"][0], data["window"][1])
     gen = data.get("generated", "")
     gen_str = gen.replace("T", ", ") + " MSK" if gen else ""
@@ -265,11 +314,14 @@ def build_html(data):
     mow_med = cal_stats.get("MOW-GYD", {}).get("median_price")
     gyd_med = cal_stats.get("GYD-MOW", {}).get("median_price")
 
-    mow_badge = f"ən ucuz {mow_min}" + (f" · median {fmt_rub(mow_med)}" if mow_med else "")
-    gyd_badge = f"ən ucuz {gyd_min}" + (f" · median {fmt_rub(gyd_med)}" if gyd_med else "")
+    mow_badge = f"ən ucuz {mow_min}" + (f" · 90g median {fmt_rub(mow_med)}" if mow_med else "")
+    gyd_badge = f"ən ucuz {gyd_min}" + (f" · 90g median {fmt_rub(gyd_med)}" if gyd_med else "")
 
-    sec1 = render_section("Moskva → Bakı", mow_badge, mow_rows, "#0ea5e9")
-    sec2 = render_section("Bakı → Moskva", gyd_badge, gyd_rows, "#10b981")
+    airlines = data.get("airlines_found") or []
+    airlines_str = ", ".join(a["name"] for a in airlines) if airlines else "Bütün aviaşirkətlər"
+
+    sec1 = render_section("Moskva → Bakı (satıcı səhifələrində yoxlanılmış)", mow_badge, mow_rows, "#0ea5e9")
+    sec2 = render_section("Bakı → Moskva (satıcı səhifələrində yoxlanılmış)", gyd_badge, gyd_rows, "#10b981")
     sec3 = render_campaigns_section(data)
 
     return f"""<!DOCTYPE html>
@@ -283,7 +335,7 @@ def build_html(data):
     background: #f1f5f9;
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "DejaVu Sans", Roboto, Arial, sans-serif;
     color: #0f172a;
-    padding: 20px;
+    padding: 18px;
   }}
   .card {{
     background: #ffffff;
@@ -295,278 +347,140 @@ def build_html(data):
   .header {{
     background: linear-gradient(135deg, #002b5c 0%, #0052a5 100%);
     color: #ffffff;
-    padding: 22px 28px;
+    padding: 20px 26px;
     display: flex;
     justify-content: space-between;
     align-items: center;
+    gap: 14px;
   }}
-  .header h1 {{
-    font-size: 24px;
-    font-weight: 800;
-    letter-spacing: -0.3px;
-  }}
-  .header .sub {{
-    margin-top: 6px;
-    font-size: 13.5px;
-    color: #cbd5e1;
-    font-weight: 500;
-  }}
+  .header h1 {{ font-size: 23px; font-weight: 800; letter-spacing: -0.3px; }}
+  .header .sub {{ margin-top: 5px; font-size: 13px; color: #cbd5e1; font-weight: 500; line-height: 1.35; }}
   .pill {{
     background: rgba(255,255,255,0.16);
     border: 1px solid rgba(255,255,255,0.28);
     border-radius: 12px;
-    padding: 10px 14px;
+    padding: 9px 13px;
     text-align: right;
-    font-size: 12.5px;
-    line-height: 1.45;
+    font-size: 12px;
+    line-height: 1.4;
+    white-space: nowrap;
   }}
-  .pill b {{ font-size: 14px; color: #ffffff; display: block; }}
-  .body {{ padding: 20px 24px 16px 24px; }}
-  .section {{ margin-bottom: 20px; }}
+  .pill b {{ font-size: 13.5px; color: #ffffff; display: block; }}
+  .body {{ padding: 18px 22px 14px 22px; }}
+  .section {{ margin-bottom: 18px; }}
   .section:last-child {{ margin-bottom: 4px; }}
   .sec-head {{
     display: flex;
     justify-content: space-between;
     align-items: center;
-    margin-bottom: 10px;
+    margin-bottom: 9px;
   }}
-  .sec-title-wrap {{ display: flex; align-items: center; gap: 10px; }}
-  .sec-dot {{ width: 12px; height: 12px; border-radius: 50%; display: inline-block; }}
-  .sec-head h2 {{ font-size: 18px; font-weight: 800; color: #0f172a; }}
+  .sec-title-wrap {{ display: flex; align-items: center; gap: 9px; }}
+  .sec-dot {{ width: 11px; height: 11px; border-radius: 50%; display: inline-block; }}
+  .sec-head h2 {{ font-size: 16.5px; font-weight: 800; color: #0f172a; }}
   .sec-badge {{
     background: #f1f5f9;
     color: #334155;
-    font-size: 12.5px;
-    font-weight: 700;
-    padding: 5px 12px;
-    border-radius: 999px;
-  }}
-  table {{
-    width: 100%;
-    border-collapse: separate;
-    border-spacing: 0;
-    border: 1px solid #e2e8f0;
-    border-radius: 14px;
-    overflow: hidden;
-  }}
-  thead th {{
-    background: #f8fafc;
-    color: #475569;
     font-size: 12px;
     font-weight: 700;
-    text-transform: uppercase;
-    letter-spacing: 0.4px;
-    text-align: left;
-    padding: 10px 12px;
-    border-bottom: 1px solid #e2e8f0;
-  }}
-  tbody td {{
-    padding: 10px 12px;
-    border-bottom: 1px solid #f1f5f9;
-    vertical-align: middle;
-    font-size: 13.5px;
-  }}
-  tbody tr:last-child td {{ border-bottom: none; }}
-  tbody tr.best-row {{ background: #f0f9ff; }}
-  .col-date {{ width: 11%; }}
-  .date-main {{ font-weight: 800; font-size: 15px; color: #0f172a; }}
-  .date-wd {{ font-size: 12px; color: #64748b; margin-top: 2px; }}
-  .col-flight {{ width: 21%; }}
-  .fl-route {{ font-weight: 700; color: #1e293b; }}
-  .fl-num {{
-    background: #e2e8f0;
-    color: #334155;
-    font-size: 11px;
-    font-weight: 700;
-    padding: 2px 6px;
-    border-radius: 5px;
-    margin-left: 4px;
-  }}
-  .fl-time {{ font-size: 12.5px; color: #64748b; margin-top: 3px; }}
-  .col-best {{ width: 31%; }}
-  .best-top {{ display: flex; align-items: baseline; gap: 8px; }}
-  .best-price {{ font-size: 17px; font-weight: 800; color: #0f172a; }}
-  .best-seller {{ font-size: 12.5px; font-weight: 600; color: #0369a1; }}
-  .bar-track {{
-    width: 100%;
-    height: 7px;
-    background: #e2e8f0;
-    border-radius: 999px;
-    margin-top: 5px;
-    overflow: hidden;
-  }}
-  .bar-fill {{ height: 100%; border-radius: 999px; }}
-  .bar-meta {{ margin-top: 4px; display: flex; flex-wrap: wrap; gap: 4px; }}
-  .save-badge {{
-    display: inline-block;
-    font-size: 11px;
-    font-weight: 700;
-    color: #047857;
-    background: #d1fae5;
-    padding: 1px 7px;
-    border-radius: 999px;
-  }}
-  .deal-badge {{
-    display: inline-block;
-    font-size: 11px;
-    font-weight: 700;
-    color: #b45309;
-    background: #fef3c7;
-    border: 1px solid #fde68a;
-    padding: 1px 7px;
-    border-radius: 999px;
-  }}
-  .tariff-row {{
-    margin-top: 4px;
-    display: flex;
-    flex-wrap: wrap;
-    gap: 5px;
-  }}
-  .tariff-tag {{
-    font-size: 11px;
-    font-weight: 600;
-    color: #475569;
-    background: #f1f5f9;
-    padding: 1px 6px;
-    border-radius: 4px;
-  }}
-  .tag-noref {{ color: #991b1b; background: #fee2e2; }}
-  .tag-ref {{ color: #065f46; background: #d1fae5; }}
-  .col-others {{ width: 21%; line-height: 1.5; }}
-  .other-seller {{ font-size: 12.5px; color: #475569; }}
-  .other-seller b {{ color: #1e293b; }}
-  .col-bag {{ width: 16%; text-align: right; }}
-  .bag-price {{ font-weight: 700; font-size: 14px; color: #1e293b; }}
-  .bag-seller {{ font-size: 11.5px; color: #64748b; margin-top: 2px; }}
-  .bag-meta {{ font-size: 11px; font-weight: 600; color: #334155; margin-top: 2px; }}
-
-  /* Campaigns & conditions section */
-  .promo-box {{
-    background: #f8fafc;
-    border: 1px solid #e2e8f0;
-    border-radius: 14px;
-    padding: 14px 16px;
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
-  }}
-  .promo-block {{
-    padding-bottom: 10px;
-    border-bottom: 1px solid #e2e8f0;
-  }}
-  .promo-block:last-child {{
-    padding-bottom: 0;
-    border-bottom: none;
-  }}
-  .promo-label {{
-    font-size: 12px;
-    font-weight: 800;
-    text-transform: uppercase;
-    letter-spacing: 0.4px;
-    color: #334155;
-    margin-bottom: 6px;
-  }}
-  .no-sale {{
-    font-size: 13.5px;
-    font-weight: 600;
-    color: #475569;
-  }}
-  .sale-item {{
-    background: #fffbeb;
-    border: 1px solid #fde68a;
-    border-radius: 10px;
-    padding: 8px 11px;
-    margin-bottom: 6px;
-  }}
-  .sale-item:last-child {{ margin-bottom: 0; }}
-  .sale-title {{
-    font-size: 13.5px;
-    font-weight: 700;
-    color: #92400e;
-  }}
-  .promo-meta {{
-    margin-top: 4px;
-    font-size: 12px;
-    color: #78350f;
-    line-height: 1.45;
-  }}
-  .promo-chip {{
-    display: inline-block;
-    background: #f59e0b;
-    color: #ffffff;
-    font-weight: 800;
-    padding: 1px 7px;
-    border-radius: 5px;
-    font-size: 11.5px;
-  }}
-  .src-chip {{
-    font-weight: 600;
-    color: #64748b;
-  }}
-  .deals-wrap {{
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-    margin-bottom: 5px;
-  }}
-  .deal-pill {{
-    display: inline-block;
-    background: #fef3c7;
-    border: 1px solid #fde68a;
-    color: #92400e;
-    font-size: 12.5px;
     padding: 4px 10px;
     border-radius: 999px;
   }}
-  .muted-line {{
-    font-size: 13px;
-    color: #64748b;
-  }}
-  .offer-row {{
-    margin-bottom: 8px;
-  }}
-  .offer-row:last-of-type {{
-    margin-bottom: 6px;
-  }}
-  .offer-head {{
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    gap: 8px;
-  }}
-  .offer-title {{
-    font-size: 13.5px;
-    font-weight: 700;
-    color: #0f172a;
-  }}
-  .offer-exp {{
-    font-size: 11.5px;
-    font-weight: 700;
-    color: #0369a1;
-    background: #e0f2fe;
-    padding: 2px 8px;
-    border-radius: 999px;
-    white-space: nowrap;
-  }}
-  .offer-desc {{
-    font-size: 12.5px;
+  table {{ width: 100%; border-collapse: separate; border-spacing: 0; border: 1px solid #e2e8f0; border-radius: 14px; overflow: hidden; }}
+  thead th {{
+    background: #f8fafc;
     color: #475569;
-    margin-top: 2px;
-    line-height: 1.4;
+    font-size: 11px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.4px;
+    padding: 8px 10px;
+    text-align: left;
+    border-bottom: 1px solid #e2e8f0;
   }}
-  .sub-note {{
+  tbody tr {{ background: #ffffff; }}
+  tbody tr.best-row {{ background: #f0f9ff; }}
+  tbody td {{
+    padding: 9px 10px;
+    border-bottom: 1px solid #f1f5f9;
+    vertical-align: top;
+    font-size: 12.5px;
+  }}
+  tbody tr:last-child td {{ border-bottom: none; }}
+  .col-date {{ width: 78px; white-space: nowrap; }}
+  .date-main {{ font-size: 14px; font-weight: 800; color: #0f172a; }}
+  .date-wd {{ font-size: 11.5px; color: #64748b; margin-top: 2px; }}
+  .col-flight {{ width: 195px; }}
+  .fl-top {{ display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }}
+  .airline-pill {{
+    display: inline-block;
     font-size: 11.5px;
-    color: #64748b;
-    margin-top: 4px;
-    line-height: 1.35;
+    font-weight: 800;
+    padding: 2px 7px;
+    border-radius: 6px;
   }}
+  .fl-num {{ font-size: 11.5px; font-weight: 700; color: #64748b; }}
+  .fl-route {{ font-size: 12.5px; font-weight: 700; color: #1e293b; margin-top: 4px; }}
+  .fl-stop {{ margin-top: 3px; }}
+  .stop-tag {{
+    display: inline-block;
+    font-size: 10.5px;
+    font-weight: 700;
+    padding: 1px 6px;
+    border-radius: 4px;
+  }}
+  .stop-tag.direct {{ background: #ecfdf5; color: #047857; }}
+  .stop-tag.conn {{ background: #fef3c7; color: #92400e; }}
+  .col-best {{ width: 220px; }}
+  .best-top {{ display: flex; justify-content: space-between; align-items: baseline; gap: 6px; }}
+  .best-price {{ font-size: 16px; font-weight: 800; color: #0f172a; }}
+  .best-seller {{ font-size: 12px; font-weight: 700; color: #0369a1; }}
+  .bar-track {{ height: 6px; background: #e2e8f0; border-radius: 999px; margin: 5px 0 4px 0; overflow: hidden; }}
+  .bar-fill {{ height: 100%; border-radius: 999px; }}
+  .bar-meta {{ display: flex; gap: 5px; flex-wrap: wrap; align-items: center; }}
+  .best-tag {{ background: #0284c7; color: #ffffff; font-size: 10px; font-weight: 800; padding: 1.5px 6px; border-radius: 4px; }}
+  .diff-tag {{ background: #f1f5f9; color: #475569; font-size: 10.5px; font-weight: 700; padding: 1.5px 6px; border-radius: 4px; }}
+  .deal-tag {{ background: #fef3c7; color: #b45309; font-size: 10.5px; font-weight: 800; padding: 1.5px 6px; border-radius: 4px; }}
+  .tariff-row {{ display: flex; gap: 4px; flex-wrap: wrap; margin-top: 4px; }}
+  .tariff-tag {{ font-size: 10.5px; font-weight: 700; padding: 1px 6px; border-radius: 4px; background: #f1f5f9; color: #475569; }}
+  .tariff-tag.ref-yes {{ background: #dcfce7; color: #15803d; }}
+  .tariff-tag.ref-no {{ background: #fee2e2; color: #b91c1c; }}
+  .col-others {{ width: 205px; }}
+  .other-row {{ display: flex; justify-content: space-between; gap: 6px; font-size: 11.8px; line-height: 1.45; }}
+  .o-name {{ color: #475569; }}
+  .o-price {{ font-weight: 700; color: #0f172a; white-space: nowrap; }}
+  .col-bag {{ width: 130px; }}
+  .bag-price {{ font-size: 13.5px; font-weight: 800; color: #0f172a; }}
+  .bag-seller {{ font-size: 11.5px; color: #475569; margin-top: 2px; }}
+  .muted {{ color: #94a3b8; font-size: 12px; }}
+  .empty {{ padding: 16px; text-align: center; color: #64748b; background: #f8fafc; border-radius: 12px; }}
+  .promo-box {{ border: 1px solid #e2e8f0; border-radius: 14px; background: #fffbeb; padding: 12px 14px; }}
+  .promo-block {{ padding: 7px 0; border-bottom: 1px solid #fde68a; }}
+  .promo-block:first-child {{ padding-top: 0; }}
+  .promo-block:last-child {{ border-bottom: none; padding-bottom: 0; }}
+  .promo-label {{ font-size: 11.5px; font-weight: 800; text-transform: uppercase; color: #92400e; letter-spacing: 0.3px; margin-bottom: 5px; }}
+  .no-sale, .muted-line {{ font-size: 12.5px; color: #475569; }}
+  .sale-item {{ margin-bottom: 5px; }}
+  .sale-title {{ font-size: 13px; font-weight: 700; color: #0f172a; }}
+  .promo-meta {{ font-size: 11.5px; color: #475569; margin-top: 2px; display: flex; gap: 6px; flex-wrap: wrap; }}
+  .promo-chip {{ background: #fef08a; color: #854d0e; font-weight: 800; padding: 1px 6px; border-radius: 4px; }}
+  .src-chip {{ background: #e2e8f0; color: #334155; padding: 1px 6px; border-radius: 4px; font-weight: 600; }}
+  .deals-wrap {{ display: flex; flex-wrap: wrap; gap: 6px; }}
+  .deal-pill {{ background: #dcfce7; color: #166534; font-size: 11.8px; padding: 3px 8px; border-radius: 8px; }}
+  .offer-row {{ background: #ffffff; border: 1px solid #fde68a; border-radius: 10px; padding: 7px 10px; margin-bottom: 6px; }}
+  .offer-row:last-of-type {{ margin-bottom: 0; }}
+  .offer-head {{ display: flex; justify-content: space-between; align-items: center; gap: 8px; }}
+  .offer-title {{ font-size: 12.8px; font-weight: 800; color: #0f172a; }}
+  .offer-exp {{ font-size: 11px; font-weight: 700; color: #92400e; background: #fef3c7; padding: 2px 7px; border-radius: 999px; white-space: nowrap; }}
+  .offer-desc {{ font-size: 12px; color: #475569; margin-top: 2px; line-height: 1.35; }}
+  .sub-note {{ font-size: 11.2px; color: #64748b; margin-top: 4px; line-height: 1.35; }}
   .footer {{
     background: #f8fafc;
     border-top: 1px solid #e2e8f0;
-    padding: 12px 24px;
+    padding: 11px 22px;
     display: flex;
     justify-content: space-between;
-    font-size: 12px;
+    font-size: 11.8px;
     color: #64748b;
   }}
 </style>
@@ -575,8 +489,8 @@ def build_html(data):
   <div class="card">
     <div class="header">
       <div>
-        <h1>AZAL (J2) · Moskva ↔ Bakı ucuz biletlər</h1>
-        <div class="sub">3 aylıq interval: {win} · Birtərəfli, 1 sərnişin · Bütün satıcılar</div>
+        <h1>Moskva ↔ Bakı · Ən ucuz aviabiletlər</h1>
+        <div class="sub">Bütün aviaşirkətlər ({esc(airlines_str)}) · {win} · Birtərəfli, 1 sərnişin</div>
       </div>
       <div class="pill">
         <b>Yenilənmə</b>
@@ -589,30 +503,300 @@ def build_html(data):
       {sec3}
     </div>
     <div class="footer">
-      <span>Mənbə: Aviasales, AZAL Telegram, Google News</span>
-      <span>Bilet və kampaniya linkləri mesajdadır ↓</span>
+      <span>Mənbə: Aviasales satıcı səhifələri, AZAL Telegram, Google News</span>
+      <span>90 günün bütün təqvim qiymətləri 2 və 3-cü şəkillərdədir →</span>
     </div>
   </div>
 </body>
 </html>"""
 
-def main():
-    in_json = sys.argv[1] if len(sys.argv) > 1 else str(BASE_DIR / "azal_daily_result.json")
-    out_png = sys.argv[2] if len(sys.argv) > 2 else str(BASE_DIR / "sample_card.png")
+def build_calendar_html(data, direction, title, header_grad, accent_color):
+    days = (data.get("calendar_days") or {}).get(direction) or []
+    stats = (data.get("calendar_stats") or {}).get(direction) or {}
+    verified_dates = {r["date"] for r in (data.get("directions") or {}).get(direction, [])}
+
+    win = fmt_window_az(data["window"][0], data["window"][1])
+    gen = data.get("generated", "")
+    gen_str = gen.replace("T", ", ") + " MSK" if gen else ""
+
+    median_p = stats.get("median_price") or 0
+    min_p = stats.get("min_price") or 0
+    max_p = stats.get("max_price") or 0
+    days_count = stats.get("days_count") or len(days)
+    cheap_thr = int(round(median_p * 0.85)) if median_p else min_p
+    high_thr = int(round(median_p * 1.25)) if median_p else max_p
+
+    by_date = {item["date"]: item for item in days}
+    months = []
+    seen_ym = set()
+    for item in days:
+        d = dt.date.fromisoformat(item["date"])
+        ym = (d.year, d.month)
+        if ym not in seen_ym:
+            seen_ym.add(ym)
+            months.append(ym)
+
+    month_blocks = []
+    cal = pycal.Calendar(firstweekday=0)  # Monday first
+    for year, month in months:
+        weeks = cal.monthdatescalendar(year, month)
+        # Keep only weeks that have at least one day in our window OR in this month with data
+        week_rows = []
+        for wk in weeks:
+            if not any((d.month == month and d.isoformat() in by_date) for d in wk):
+                continue
+            cells = []
+            for d in wk:
+                iso = d.isoformat()
+                if d.month != month or iso not in by_date:
+                    cells.append('<div class="day-cell empty"></div>')
+                else:
+                    info = by_date[iso]
+                    p = info["price"]
+                    ap = info.get("airport", "")
+                    is_ver = iso in verified_dates
+                    cls = "day-cell"
+                    if p == min_p:
+                        cls += " best"
+                    elif p <= cheap_thr:
+                        cls += " cheap"
+                    elif p >= high_thr:
+                        cls += " high"
+                    ver_mark = '<span class="v-mark">✓</span>' if is_ver else ''
+                    cells.append(f"""
+                    <div class="{cls}">
+                      <div class="d-top">
+                        <span class="d-num">{d.day}</span>
+                        <span class="d-ap">{esc(ap)}{ver_mark}</span>
+                      </div>
+                      <div class="d-price">{fmt_rub_compact(p)}</div>
+                    </div>
+                    """)
+            week_rows.append(f'<div class="week-row">{"".join(cells)}</div>')
+
+        month_blocks.append(f"""
+        <div class="month-card">
+          <div class="month-title">{MONTHS_AZ_FULL[month]} {year}</div>
+          <div class="wd-row">
+            <span>B.e</span><span>Ç.a</span><span>Çər</span><span>C.a</span><span>Cüm</span><span>Şən</span><span>Baz</span>
+          </div>
+          {"".join(week_rows)}
+        </div>
+        """)
+
+    return f"""<!DOCTYPE html>
+<html lang="az">
+<head>
+<meta charset="utf-8">
+<style>
+  * {{ box-sizing: border-box; margin: 0; padding: 0; }}
+  body {{
+    width: 920px;
+    background: #f1f5f9;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "DejaVu Sans", Roboto, Arial, sans-serif;
+    color: #0f172a;
+    padding: 18px;
+  }}
+  .card {{
+    background: #ffffff;
+    border-radius: 20px;
+    overflow: hidden;
+    box-shadow: 0 10px 30px rgba(15, 23, 42, 0.08);
+    border: 1px solid #e2e8f0;
+  }}
+  .header {{
+    background: {header_grad};
+    color: #ffffff;
+    padding: 18px 24px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+  }}
+  .header h1 {{ font-size: 22px; font-weight: 800; letter-spacing: -0.3px; }}
+  .header .sub {{ margin-top: 5px; font-size: 13px; color: rgba(255,255,255,0.88); font-weight: 500; }}
+  .pill {{
+    background: rgba(255,255,255,0.16);
+    border: 1px solid rgba(255,255,255,0.28);
+    border-radius: 12px;
+    padding: 8px 12px;
+    text-align: right;
+    font-size: 12px;
+    line-height: 1.4;
+    white-space: nowrap;
+  }}
+  .pill b {{ font-size: 13.5px; display: block; }}
+  .notice {{
+    background: #eff6ff;
+    border-bottom: 1px solid #bfdbfe;
+    color: #1e3a8a;
+    padding: 10px 22px;
+    font-size: 12.2px;
+    line-height: 1.4;
+    font-weight: 600;
+  }}
+  .stats-bar {{
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+    padding: 11px 22px;
+    background: #f8fafc;
+    border-bottom: 1px solid #e2e8f0;
+    font-size: 12.5px;
+  }}
+  .stat-chips {{ display: flex; gap: 10px; flex-wrap: wrap; }}
+  .stat-chip {{ background: #ffffff; border: 1px solid #e2e8f0; padding: 4px 10px; border-radius: 8px; font-weight: 700; color: #334155; }}
+  .stat-chip b {{ color: {accent_color}; }}
+  .legend {{ display: flex; gap: 10px; align-items: center; font-size: 11.5px; color: #475569; font-weight: 600; }}
+  .lg-dot {{ width: 10px; height: 10px; border-radius: 3px; display: inline-block; margin-right: 4px; vertical-align: middle; }}
+  .months-grid {{
+    padding: 16px 20px 18px 20px;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 14px;
+  }}
+  .month-card {{
+    border: 1px solid #e2e8f0;
+    border-radius: 14px;
+    padding: 11px;
+    background: #ffffff;
+  }}
+  .month-title {{
+    font-size: 15px;
+    font-weight: 800;
+    color: #0f172a;
+    margin-bottom: 7px;
+    padding-left: 2px;
+  }}
+  .wd-row {{
+    display: grid;
+    grid-template-columns: repeat(7, 1fr);
+    gap: 4px;
+    margin-bottom: 5px;
+    text-align: center;
+    font-size: 10.5px;
+    font-weight: 700;
+    color: #64748b;
+  }}
+  .week-row {{
+    display: grid;
+    grid-template-columns: repeat(7, 1fr);
+    gap: 4px;
+    margin-bottom: 4px;
+  }}
+  .week-row:last-child {{ margin-bottom: 0; }}
+  .day-cell {{
+    border: 1px solid #e2e8f0;
+    border-radius: 8px;
+    padding: 4px 3px 5px 3px;
+    background: #ffffff;
+    min-height: 44px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+  }}
+  .day-cell.empty {{ border: none; background: transparent; }}
+  .day-cell.cheap {{ background: #ecfdf5; border-color: #6ee7b7; }}
+  .day-cell.best {{ background: #dcfce7; border-color: #16a34a; box-shadow: inset 0 0 0 1px #16a34a; }}
+  .day-cell.high {{ background: #fff7ed; border-color: #fed7aa; }}
+  .d-top {{ display: flex; justify-content: space-between; align-items: center; padding: 0 2px; }}
+  .d-num {{ font-size: 11.5px; font-weight: 800; color: #0f172a; }}
+  .d-ap {{ font-size: 8.8px; font-weight: 700; color: #64748b; }}
+  .v-mark {{ color: #0284c7; font-weight: 900; margin-left: 1px; }}
+  .d-price {{ font-size: 10.8px; font-weight: 800; color: #0f172a; text-align: center; margin-top: 3px; white-space: nowrap; letter-spacing: -0.3px; }}
+  .day-cell.best .d-price, .day-cell.cheap .d-price {{ color: #166534; }}
+  .day-cell.high .d-price {{ color: #c2410c; }}
+  .footer {{
+    background: #f8fafc;
+    border-top: 1px solid #e2e8f0;
+    padding: 10px 22px;
+    display: flex;
+    justify-content: space-between;
+    font-size: 11.5px;
+    color: #64748b;
+  }}
+</style>
+</head>
+<body>
+  <div class="card">
+    <div class="header">
+      <div>
+        <h1>{esc(title)} · 90 günlük qiymət təqvimi</h1>
+        <div class="sub">{days_count} gün · {win} · Bütün aviaşirkətlər (VKO / DME / SVO / ZIA)</div>
+      </div>
+      <div class="pill">
+        <b>Yenilənmə</b>
+        {gen_str}
+      </div>
+    </div>
+    <div class="notice">
+      ℹ️ Aviasales təqvim qiymətləri (bütün aviaşirkətlər, 1 sərnişin, baqajsız minimum). Satıcı səhifəsində fərdi yoxlanılmamışdır — yoxlanılmış satıcı qiymətləri və aviaşirkət adları 1-ci şəkildədir (✓ işarəli günlər).
+    </div>
+    <div class="stats-bar">
+      <div class="stat-chips">
+        <span class="stat-chip">Ən ucuz: <b>{fmt_rub(min_p)}</b></span>
+        <span class="stat-chip">Median: <b>{fmt_rub(median_p)}</b></span>
+        <span class="stat-chip">Ən baha: <b>{fmt_rub(max_p)}</b></span>
+      </div>
+      <div class="legend">
+        <span><i class="lg-dot" style="background:#dcfce7; border:1px solid #16a34a;"></i>Ən ucuz / ≥15% ucuz</span>
+        <span><i class="lg-dot" style="background:#fff7ed; border:1px solid #fed7aa;"></i>Bahalı</span>
+        <span>Qiymətlər: <b>₽</b></span>
+        <span><b>✓</b> Satıcıda yoxlanılıb</span>
+      </div>
+    </div>
+    <div class="months-grid">
+      {"".join(month_blocks)}
+    </div>
+    <div class="footer">
+      <span>Mənbə: Aviasales təqvim məlumatı (explore-api) · Yoxlanılmamış təqvim qiymətləri</span>
+      <span>Kliklənən linklər mesajdadır ↓</span>
+    </div>
+  </div>
+</body>
+</html>"""
+
+def render_all(in_json, out_prefix=None):
     data = json.load(open(in_json, encoding="utf-8"))
-    html_str = build_html(data)
-    html_path = str(BASE_DIR / "card.html")
-    with open(html_path, "w", encoding="utf-8") as f:
-        f.write(html_str)
+    if out_prefix:
+        p1 = str(out_prefix)
+        p2 = str(BASE_DIR / "card_2_cal_mow_gyd.png")
+        p3 = str(BASE_DIR / "card_3_cal_gyd_mow.png")
+    else:
+        p1 = str(BASE_DIR / "card_1_top.png")
+        p2 = str(BASE_DIR / "card_2_cal_mow_gyd.png")
+        p3 = str(BASE_DIR / "card_3_cal_gyd_mow.png")
+
+    jobs = [
+        (build_top_html(data), str(BASE_DIR / "card.html"), p1),
+        (build_calendar_html(data, "MOW-GYD", "Moskva → Bakı", "linear-gradient(135deg, #0369a1 0%, #0284c7 100%)", "#0284c7"), str(BASE_DIR / "cal_mow_gyd.html"), p2),
+        (build_calendar_html(data, "GYD-MOW", "Bakı → Moskva", "linear-gradient(135deg, #047857 0%, #059669 100%)", "#059669"), str(BASE_DIR / "cal_gyd_mow.html"), p3),
+    ]
+
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True, **chrome_kwargs())
         page = browser.new_page(viewport={"width": 920, "height": 1200}, device_scale_factor=2)
-        page.goto(f"file://{html_path}")
-        page.wait_for_timeout(300)
-        el = page.locator("body")
-        el.screenshot(path=out_png)
+        for html_str, html_path, png_path in jobs:
+            with open(html_path, "w", encoding="utf-8") as f:
+                f.write(html_str)
+            page.goto(f"file://{html_path}")
+            page.wait_for_timeout(250)
+            page.locator("body").screenshot(path=png_path)
+            print("Saved:", png_path, os.path.getsize(png_path), "bytes")
         browser.close()
-    print("Saved:", out_png, os.path.getsize(out_png), "bytes")
+
+    # Keep latest_card.png in sync with card_1_top.png
+    latest = str(BASE_DIR / "latest_card.png")
+    if os.path.abspath(p1) != os.path.abspath(latest):
+        shutil.copyfile(p1, latest)
+    return [p1, p2, p3]
+
+def main():
+    in_json = sys.argv[1] if len(sys.argv) > 1 else str(BASE_DIR / "azal_daily_result.json")
+    out_p1 = sys.argv[2] if len(sys.argv) > 2 else None
+    render_all(in_json, out_p1)
 
 if __name__ == "__main__":
     main()

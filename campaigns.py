@@ -27,11 +27,11 @@ GOOGLE_NEWS_RSS_URL = (
 CONDITIONAL_OFFERS = [
     {
         "id": "unibank-cashback",
-        "title": "Unibank kartı ilə 5%-dək keşbek",
+        "title": "Unibank kartı ilə 5%-dək keşbek (yalnız AZAL)",
         "short_label": "Unibank",
         "details": (
-            "Yalnız azal.az saytı və AZAL tətbiqində Unibank kartı ilə alışlara "
-            "(kart növündən asılıdır). Aviasales və agentliklərə aid deyil."
+            "Yalnız AZAL reysləri üçün: azal.az saytı və AZAL tətbiqində Unibank kartı ilə alışlara "
+            "(kart növündən asılıdır). Digər aviaşirkətlərə, Aviasales və agentliklərə aid deyil."
         ),
         "expiry_label": "31 Mar 2027-dək",
         "expires": "2027-03-31",
@@ -39,11 +39,11 @@ CONDITIONAL_OFFERS = [
     },
     {
         "id": "abb-installment",
-        "title": "ABB ilə hissə-hissə ödəniş",
+        "title": "ABB ilə hissə-hissə ödəniş (yalnız AZAL)",
         "short_label": "ABB",
         "details": (
-            "100–8 000 AZN məbləği 2, 3 və ya 6 aya faizsiz bölünür, amma bank komissiyası "
-            "tutulur və biletin qiymətini azaltmır. AR vətəndaşları (yaş və gəlir şərtləri)."
+            "Yalnız azal.az üzərindən AZAL biletlərinə: 100–8 000 AZN 2, 3 və ya 6 aya faizsiz bölünür "
+            "(bank komissiyası tutulur, qiyməti azaltmır). Digər aviaşirkətlərə aid deyil."
         ),
         "expiry_label": "Şərtli təklif",
         "expires": None,
@@ -51,7 +51,7 @@ CONDITIONAL_OFFERS = [
     },
     {
         "id": "ozon-miles",
-        "title": "Ozon Travel mil proqramı",
+        "title": "Ozon Travel mil proqramı (Ozon Travel alışları)",
         "short_label": "Ozon Travel",
         "details": "Ozon hesabı ilə millərin toplanması və istifadəsi tələb olunur.",
         "expiry_label": "1 May 2027-dək",
