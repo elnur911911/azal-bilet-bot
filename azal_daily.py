@@ -110,7 +110,19 @@ def calendar_direction(direction, start, end, n):
         {"date": dt_s, "price": best[dt_s][0], "airport": best[dt_s][1]}
         for dt_s in sorted(best.keys())
     ]
-    top_cands = sorted([(dt_s, best[dt_s][0]) for dt_s in best], key=lambda kv: (kv[1], kv[0]))[:n]
+    # Pick candidates from every month in the window, starting with the current month,
+    # so the detailed list is not limited to whichever single month is cheapest overall.
+    by_month = {}
+    for dt_s in best:
+        by_month.setdefault(dt_s[:7], []).append((dt_s, best[dt_s][0]))
+    months = sorted(by_month)
+    top_cands = []
+    if months:
+        per_month = max(2, -(-n // len(months)))  # at least 2 per month, so a failed date has a backup
+        for m in months:
+            ranked = sorted(by_month[m], key=lambda kv: (kv[1], kv[0]))
+            top_cands.extend(ranked[:per_month])
+    top_cands.sort(key=lambda kv: kv[0])
     return top_cands, stats, calendar_days
 
 def search_url(direction, date, mow_ap="VKO"):
@@ -382,8 +394,29 @@ def main():
         })
 
     for d in result["directions"]:
-        result["directions"][d].sort(key=lambda r: (r["best"][0], r["date"]))
-        result["directions"][d] = result["directions"][d][:top]
+        rows = result["directions"][d]
+        by_month = {}
+        for r in rows:
+            by_month.setdefault(r["date"][:7], []).append(r)
+        chosen = []
+        # First take the cheapest verified date of each month, beginning with the current month.
+        for m in sorted(by_month):
+            chosen.append(min(by_month[m], key=lambda r: (r["best"][0], r["date"])))
+        chosen_dates = {r["date"] for r in chosen}
+        rest = sorted(
+            [r for r in rows if r["date"] not in chosen_dates],
+            key=lambda r: (r["best"][0], r["date"]),
+        )
+        # Fill the remaining places with the next cheapest dates, spread across months.
+        while len(chosen) < top and rest:
+            counts = {}
+            for r in chosen:
+                counts[r["date"][:7]] = counts.get(r["date"][:7], 0) + 1
+            rest.sort(key=lambda r: (counts.get(r["date"][:7], 0), r["best"][0], r["date"]))
+            chosen.append(rest.pop(0))
+        chosen = chosen[:top]
+        chosen.sort(key=lambda r: r["date"])
+        result["directions"][d] = chosen
 
     result["airlines_found"] = sorted(
         [{"code": k, "name": v} for k, v in airlines_seen.items()],
