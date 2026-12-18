@@ -143,6 +143,8 @@ def main():
     res = send_media_group(token, CHAT_ID, CARD_PATHS, caption)
     msg_ids = [m.get("message_id") for m in (res.get("result") or [])]
     print("Telegram sendMediaGroup ok:", res.get("ok"), "message_ids:", msg_ids)
+    if not res.get("ok"):
+        raise SystemExit(f"Telegram rejected the album: {res.get('description')}")
 
 if __name__ == "__main__":
     main()
