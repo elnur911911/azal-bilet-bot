@@ -505,7 +505,7 @@ def build_top_html(data):
     <div class="header">
       <div>
         <h1>Moskva ↔ Bakı · Ən ucuz aviabiletlər</h1>
-        <div class="sub">Bütün aviaşirkətlər ({esc(airlines_str)}) · {win} · Birtərəfli, 1 sərnişin</div>
+        <div class="sub">Bütün aviaşirkətlər ({esc(airlines_str)}) · {win} · Moskva: Vnukovo (VKO) / Domodedovo (DME) · Birtərəfli, 1 sərnişin</div>
       </div>
       <div class="pill">
         <b>Yenilənmə</b>
@@ -739,7 +739,7 @@ def build_calendar_html(data, direction, title, header_grad, accent_color):
     <div class="header">
       <div>
         <h1>{esc(title)} · 90 günlük qiymət təqvimi</h1>
-        <div class="sub">{days_count} gün · {win} · Bütün aviaşirkətlər (VKO / DME / SVO / ZIA)</div>
+        <div class="sub">{days_count} gün · {win} · Bütün aviaşirkətlər · Moskva: yalnız Vnukovo (VKO) / Domodedovo (DME)</div>
       </div>
       <div class="pill">
         <b>Yenilənmə</b>

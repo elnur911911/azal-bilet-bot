@@ -30,7 +30,7 @@ def plain_len(html_text):
     return len(html.unescape(re.sub(r"<[^>]+>", "", html_text)))
 
 def build_caption(data):
-    lines = ["✈️ <b>Moskva ↔ Bakı · Ən ucuz biletlər (Bütün aviaşirkətlər)</b>", ""]
+    lines = ["✈️ <b>Moskva ↔ Bakı · Ən ucuz biletlər (Bütün aviaşirkətlər · VKO / DME)</b>", ""]
     for key, label in [("MOW-GYD", "🔵 <b>Moskva → Bakı</b>"), ("GYD-MOW", "🟢 <b>Bakı → Moskva</b>")]:
         rows = data.get("directions", {}).get(key, [])[:5]
         if not rows:

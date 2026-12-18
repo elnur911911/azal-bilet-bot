@@ -22,9 +22,28 @@ def chrome_kwargs():
 
 UA = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36'
 PAIRS = {
-    "MOW-GYD": [("VKO", "GYD"), ("DME", "GYD"), ("SVO", "GYD"), ("ZIA", "GYD")],
-    "GYD-MOW": [("GYD", "VKO"), ("GYD", "DME"), ("GYD", "SVO"), ("GYD", "ZIA")],
+    # Moscow side: only Vnukovo (VKO) and Domodedovo (DME); Sheremetyevo (SVO) and Zhukovsky (ZIA) excluded.
+    "MOW-GYD": [("VKO", "GYD"), ("DME", "GYD")],
+    "GYD-MOW": [("GYD", "VKO"), ("GYD", "DME")],
 }
+
+ALLOWED_MOW = {"VKO", "DME"}
+
+
+def mow_airport(direction, f):
+    """Moscow-side airport of a flight (origin for MOW->GYD, final destination for GYD->MOW)."""
+    return f["from"] if direction == "MOW-GYD" else f["to"]
+
+
+def keep_flight(direction, f):
+    """Keep only flights that depart from / arrive at VKO or DME in Moscow and do not connect via SVO/ZIA."""
+    if mow_airport(direction, f) not in ALLOWED_MOW:
+        return False
+    if f.get("via") in ("SVO", "ZIA"):
+        return False
+    other = f["to"] if direction == "MOW-GYD" else f["from"]
+    return other == "GYD"
+
 
 AIRLINE_DISPLAY = {
     "J2": "AZAL",
@@ -74,6 +93,8 @@ def calendar_direction(direction, start, end, n):
         for x in calendar(o, d, start, end, extra=""):
             dt_s = x["depart_date"]
             p = int(round(x["price"]))
+            if mow_ap not in ALLOWED_MOW:
+                continue
             if dt_s not in best or p < best[dt_s][0]:
                 best[dt_s] = (p, mow_ap)
     vals = [v[0] for v in best.values()]
@@ -92,10 +113,12 @@ def calendar_direction(direction, start, end, n):
     top_cands = sorted([(dt_s, best[dt_s][0]) for dt_s in best], key=lambda kv: (kv[1], kv[0]))[:n]
     return top_cands, stats, calendar_days
 
-def search_url(direction, date):
-    o, d = direction.split("-")
+def search_url(direction, date, mow_ap="VKO"):
+    """Airport-specific Aviasales search (VKO or DME), never the MOW city code, so excluded airports are not shown."""
     dd = dt.date.fromisoformat(date)
-    return f"https://www.aviasales.ru/search/{o}{dd:%d%m}{d}1"
+    if direction == "MOW-GYD":
+        return f"https://www.aviasales.ru/search/{mow_ap}{dd:%d%m}GYD1"
+    return f"https://www.aviasales.ru/search/GYD{dd:%d%m}{mow_ap}1"
 
 def live(urls, wait_ms=28000, concurrency=4):
     from playwright.sync_api import sync_playwright
@@ -291,11 +314,13 @@ def main():
         calendar_stats[direction] = stats
         calendar_days[direction] = days
         for date, price in cands:
-            plan.append((direction, date, price, search_url(direction, date)))
+            for ap in sorted(ALLOWED_MOW):
+                plan.append((direction, date, price, ap, search_url(direction, date, ap)))
 
-    live_res = live([p[3] for p in plan], wait_ms=30000, concurrency=4)
+    live_res = live([p[4] for p in plan], wait_ms=30000, concurrency=4)
 
     result = {
+        "moscow_airports": sorted(ALLOWED_MOW),
         "window": [start, end],
         "generated": dt.datetime.now().isoformat(timespec="minutes"),
         "calendar_stats": calendar_stats,
@@ -305,23 +330,53 @@ def main():
     }
     airlines_seen = {}
 
-    for direction, date, cprice, url in plan:
-        fl = parse(live_res.get(url, []))
+    merged = {}  # (direction, date) -> row; flights from the VKO and DME searches combined
+    for direction, date, cprice, ap, url in plan:
+        fl = [f for f in parse(live_res.get(url, [])) if keep_flight(direction, f)]
+        if not fl:
+            continue
+        row = merged.setdefault((direction, date), {
+            "date": date,
+            "calendar_price": cprice,
+            "flights": [],
+            "urls": {},
+        })
+        row["urls"][ap] = url
+        seen = {(f["from"], f["to"], f["dep"], f["arr"], f["flight"]) for f in row["flights"]}
+        for f in fl:
+            k = (f["from"], f["to"], f["dep"], f["arr"], f["flight"])
+            if k not in seen:
+                seen.add(k)
+                row["flights"].append(f)
+
+    def price_of(f):
+        if f["nobag"]:
+            return f["nobag"][0][0]
+        if f["bag"]:
+            return f["bag"][0][0]
+        return 10**9
+
+    for (direction, date), row in merged.items():
+        row["flights"].sort(key=price_of)
+        fl = row["flights"]
         if not fl or not fl[0]["nobag"]:
             continue
         for f in fl:
             airlines_seen[f["carrier"]] = f["airline"]
         best_offer = fl[0]["nobag"][0]
+        best_ap = mow_airport(direction, fl[0])
+        url = row["urls"].get(best_ap) or search_url(direction, date, best_ap)
         median_p = calendar_stats.get(direction, {}).get("median_price")
         pct_below = round((1 - best_offer[0] / median_p) * 100, 1) if median_p else None
         is_discount = bool(median_p and best_offer[0] <= median_p * 0.85)
         result["directions"].setdefault(direction, []).append({
             "date": date,
-            "calendar_price": cprice,
+            "calendar_price": row["calendar_price"],
             "median_price": median_p,
             "pct_below_median": pct_below,
             "is_discount_moment": is_discount,
             "url": url,
+            "moscow_airport": best_ap,
             "flights": fl[:8],
             "best": best_offer,
         })
